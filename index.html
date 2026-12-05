@@ -35,7 +35,7 @@
 
         .container {
             width: 100%;
-            max-width: 900px;
+            max-width: 960px;
         }
 
         /* Header & Controls */
@@ -142,7 +142,7 @@
             background-color: var(--bg-secondary);
             border-radius: 8px;
             border: 1px solid var(--border);
-            overflow: hidden;
+            overflow-x: auto;
         }
 
         table {
@@ -154,6 +154,7 @@
         th, td {
             padding: 14px 20px;
             border-bottom: 1px solid var(--border);
+            white-space: nowrap;
         }
 
         th {
@@ -199,6 +200,24 @@
         .pos { color: var(--green); font-weight: 600; }
         .neg { color: var(--red); font-weight: 600; }
 
+        .badge {
+            display: inline-block;
+            padding: 3px 10px;
+            border-radius: 4px;
+            font-size: 0.8rem;
+            font-weight: 700;
+        }
+
+        .badge-yes {
+            background-color: rgba(14, 203, 129, 0.15);
+            color: var(--green);
+        }
+
+        .badge-no {
+            background-color: rgba(246, 70, 93, 0.15);
+            color: var(--red);
+        }
+
         .empty-state {
             text-align: center;
             padding: 40px 20px;
@@ -214,7 +233,7 @@
     <div class="header">
         <div class="title-group">
             <h1>hserus</h1>
-            <p>Top 250 &bull; Batch Size: 10</p>
+            <p>Top &bull; Batch Size: 10</p>
         </div>
         <div class="controls">
             <select id="timeframeSelect" aria-label="Timeframe">
@@ -248,11 +267,14 @@
                     <th class="sortable" data-sort="volChg">
                         VOL CHG % <span class="sort-icon" id="sort-volChg">⇅</span>
                     </th>
+                    <th class="sortable" data-sort="smaSmaller" title="Is current 20/50 SMA distance lesser than 5 candles ago?">
+                        SMA DIST &lt; 5C <span class="sort-icon" id="sort-smaSmaller">⇅</span>
+                    </th>
                 </tr>
             </thead>
             <tbody id="resultsBody">
                 <tr>
-                    <td colspan="3" class="empty-state">Select a timeframe and click "Start Scan" to begin.</td>
+                    <td colspan="4" class="empty-state">Select a timeframe and click "Start Scan" to begin.</td>
                 </tr>
             </tbody>
         </table>
@@ -290,7 +312,6 @@
         });
     });
 
-    // Helper: Pause execution
     const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
     // Fetch Top 250 Active USDT Perpetuals by 24h Quote Volume
@@ -307,14 +328,12 @@
         const infoData = await infoRes.json();
         const tickerData = await tickerRes.json();
 
-        // Filter valid USDT perpetuals currently trading
         const validPerps = new Set(
             infoData.symbols
                 .filter(s => s.contractType === 'PERPETUAL' && s.quoteAsset === 'USDT' && s.status === 'TRADING')
                 .map(s => s.symbol)
         );
 
-        // Sort by 24h USDT quote volume descending and pick top 250
         return tickerData
             .filter(t => validPerps.has(t.symbol))
             .sort((a, b) => parseFloat(b.quoteVolume) - parseFloat(a.quoteVolume))
@@ -322,14 +341,17 @@
             .map(t => t.symbol);
     }
 
-    // Indicator Calculations
-    function calculateSMA(values, period) {
-        if (values.length < period) return null;
-        const slice = values.slice(values.length - period);
-        const sum = slice.reduce((acc, val) => acc + val, 0);
+    // Calculate SMA ending at specific array index
+    function calculateSMA(values, period, endIndex) {
+        if (endIndex - period + 1 < 0) return null;
+        let sum = 0;
+        for (let i = endIndex - period + 1; i <= endIndex; i++) {
+            sum += values[i];
+        }
         return sum / period;
     }
 
+    // Calculate Wilder's ATR(14) up to current candle
     function calculateATR(candles, period = 14) {
         if (candles.length < period + 1) return null;
 
@@ -347,10 +369,8 @@
             trueRanges.push(tr);
         }
 
-        // Initial SMA of TR for first 'period' values
         let atr = trueRanges.slice(0, period).reduce((a, b) => a + b, 0) / period;
 
-        // Wilder's Smoothing for subsequent values up to the current candle
         for (let i = period; i < trueRanges.length; i++) {
             atr = ((atr * (period - 1)) + trueRanges[i]) / period;
         }
@@ -361,12 +381,12 @@
     // Evaluate a single symbol against the 4 sequential conditions
     async function evaluateSymbol(symbol, interval) {
         try {
-            // Fetch 65 candles to comfortably compute SMA(50) and Wilder's ATR(14)
-            const res = await fetch(`${BASE_URL}/fapi/v1/klines?symbol=${symbol}&interval=${interval}&limit=65`);
+            // Fetch 70 candles to compute SMA(50) both now and 5 candles ago, plus Wilder's ATR(14)
+            const res = await fetch(`${BASE_URL}/fapi/v1/klines?symbol=${symbol}&interval=${interval}&limit=70`);
             if (!res.ok) return null;
 
             const rawKlines = await res.json();
-            if (!Array.isArray(rawKlines) || rawKlines.length < 51) return null;
+            if (!Array.isArray(rawKlines) || rawKlines.length < 56) return null;
 
             const candles = rawKlines.map(k => ({
                 open: parseFloat(k[1]),
@@ -376,8 +396,12 @@
                 volume: parseFloat(k[5])
             }));
 
-            const curr = candles[candles.length - 1];
-            const prev = candles[candles.length - 2];
+            const currIdx = candles.length - 1;
+            const prevIdx = candles.length - 2;
+            const fiveAgoIdx = candles.length - 6;
+
+            const curr = candles[currIdx];
+            const prev = candles[prevIdx];
 
             if (curr.open === 0 || prev.volume === 0) return null;
 
@@ -393,22 +417,31 @@
             const candleLength = curr.high - curr.low;
             if (atr14 === null || candleLength <= atr14) return null;
 
-            // --- CONDITION 4: Distance between SMA(20) and SMA(50) < 2 * ATR(14) ---
+            // --- CONDITION 4: Current candle length > distance between 20 SMA and 50 SMA ---
             const closes = candles.map(c => c.close);
-            const sma20 = calculateSMA(closes, 20);
-            const sma50 = calculateSMA(closes, 50);
-            if (sma20 === null || sma50 === null) return null;
+            const currSma20 = calculateSMA(closes, 20, currIdx);
+            const currSma50 = calculateSMA(closes, 50, currIdx);
+            if (currSma20 === null || currSma50 === null) return null;
 
-            const smaDistance = Math.abs(sma20 - sma50);
-            if (smaDistance >= 2 * atr14) return null;
+            const currSmaDist = Math.abs(currSma20 - currSma50);
+            if (candleLength <= currSmaDist) return null;
 
-            // Calculate volume change % for dashboard display
+            // --- DASHBOARD METRICS ---
             const volChgPct = ((curr.volume - prev.volume) / prev.volume) * 100;
+
+            // Distance 5 candles ago
+            const pastSma20 = calculateSMA(closes, 20, fiveAgoIdx);
+            const pastSma50 = calculateSMA(closes, 50, fiveAgoIdx);
+            const pastSmaDist = Math.abs(pastSma20 - pastSma50);
+
+            // 1 = Yes (current distance is lesser than 5 candles ago), 0 = No
+            const isSmaDistSmaller = currSmaDist < pastSmaDist ? 1 : 0;
 
             return {
                 symbol,
                 priceChg: priceChgPct,
-                volChg: volChgPct
+                volChg: volChgPct,
+                smaSmaller: isSmaDistSmaller
             };
         } catch (err) {
             console.warn(`Error scanning ${symbol}:`, err);
@@ -427,13 +460,13 @@
         updateSortIcons();
 
         const interval = timeframeSelect.value;
-        resultsBody.innerHTML = `<tr><td colspan="3" class="empty-state">Fetching top 250 active USDT perpetual symbols...</td></tr>`;
+        resultsBody.innerHTML = `<tr><td colspan="4" class="empty-state">Fetching top 250 active USDT perpetual symbols...</td></tr>`;
         updateProgress(0, TOP_N, 'Fetching symbol list...');
 
         try {
             const symbols = await getTop250Symbols();
             const total = symbols.length;
-            resultsBody.innerHTML = `<tr><td colspan="3" class="empty-state">Scanning in progress... Matches will appear live.</td></tr>`;
+            resultsBody.innerHTML = `<tr><td colspan="4" class="empty-state">Scanning in progress... Matches will appear live.</td></tr>`;
 
             // Process in batches of 10
             for (let i = 0; i < total; i += BATCH_SIZE) {
@@ -450,13 +483,17 @@
                 });
 
                 const scannedCount = Math.min(i + BATCH_SIZE, total);
-                updateProgress(scannedCount, total, `Scanning [${interval}] batch ${Math.ceil(scannedCount / BATCH_SIZE)}/${Math.ceil(total / BATCH_SIZE)}...`);
+                updateProgress(
+                    scannedCount,
+                    total,
+                    `Scanning [${interval}] batch ${Math.ceil(scannedCount / BATCH_SIZE)}/${Math.ceil(total / BATCH_SIZE)}...`
+                );
 
                 if (foundNew) {
                     renderTable();
                 }
 
-                // Small delay between batches to prevent rate-limit spikes
+                // Pause briefly between batches to prevent IP rate-limit blocks
                 if (scannedCount < total) {
                     await sleep(150);
                 }
@@ -464,11 +501,11 @@
 
             updateProgress(total, total, `Scan complete (${interval}) • ${matchedResults.length} match(es) found`);
             if (matchedResults.length === 0) {
-                resultsBody.innerHTML = `<tr><td colspan="3" class="empty-state">No symbols matched all 4 conditions on the ${interval} timeframe.</td></tr>`;
+                resultsBody.innerHTML = `<tr><td colspan="4" class="empty-state">No symbols matched all 4 conditions on the ${interval} timeframe.</td></tr>`;
             }
         } catch (error) {
             statusText.textContent = `Error: ${error.message}`;
-            resultsBody.innerHTML = `<tr><td colspan="3" class="empty-state">Failed to connect to Binance API. Ensure no CORS/network block is active.</td></tr>`;
+            resultsBody.innerHTML = `<tr><td colspan="4" class="empty-state">Failed to connect to Binance API. Check network or CORS settings.</td></tr>`;
         } finally {
             isScanning = false;
             scanBtn.disabled = false;
@@ -490,7 +527,7 @@
             currentSort.asc = !currentSort.asc;
         } else {
             currentSort.column = column;
-            currentSort.asc = false; // Default to highest first
+            currentSort.asc = false; // Default descending (highest % or "Yes" first)
         }
 
         matchedResults.sort((a, b) => {
@@ -518,6 +555,9 @@
             const priceClass = item.priceChg >= 0 ? 'pos' : 'neg';
             const priceSign = item.priceChg >= 0 ? '+' : '';
             const volSign = item.volChg >= 0 ? '+' : '';
+            const smaBadge = item.smaSmaller === 1
+                ? `<span class="badge badge-yes">Yes</span>`
+                : `<span class="badge badge-no">No</span>`;
 
             return `
                 <tr>
@@ -528,6 +568,7 @@
                     </td>
                     <td class="${priceClass}">${priceSign}${item.priceChg.toFixed(2)}%</td>
                     <td class="pos">${volSign}${item.volChg.toFixed(2)}%</td>
+                    <td>${smaBadge}</td>
                 </tr>
             `;
         }).join('');
