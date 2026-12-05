@@ -407,7 +407,7 @@
 
             // --- CONDITION 1: Abs current candle close chg % >= 0.7% ---
             const priceChgPct = ((curr.close - curr.open) / curr.open) * 100;
-            if (Math.abs(priceChgPct) < 0.7) return null;
+            if (Math.abs(priceChgPct) < 0.3) return null;
 
             // --- CONDITION 2: Current volume > previous volume * 1.5 ---
             if (curr.volume <= prev.volume * 1.5) return null;
