@@ -355,7 +355,7 @@
     async function evaluateSymbol(symbol, interval) {
         try {
             // Fetch 45 candles so each of the previous 15 candles has a full 20-period SMA window
-            const res = await fetch(`${BASE_URL}/fapi/v1/klines?symbol=${symbol}&interval=${interval}&limit=45`);
+            const res = await fetch(`${BASE_URL}/fapi/v1/klines?symbol=${symbol}&interval=${interval}&limit=72`);
             if (!res.ok) return null;
 
             const rawKlines = await res.json();
