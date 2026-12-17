@@ -35,7 +35,7 @@
 
         .container {
             width: 100%;
-            max-width: 960px;
+            max-width: 980px;
         }
 
         /* Header & Controls */
@@ -233,7 +233,7 @@
     <div class="header">
         <div class="title-group">
             <h1>hserus</h1>
-            <p>Top &bull; Batch Size: 10</p>
+            <p>hserus &bull; Batch Size: 10</p>
         </div>
         <div class="controls">
             <select id="timeframeSelect" aria-label="Timeframe">
@@ -248,7 +248,7 @@
     <div class="progress-container">
         <div class="progress-info">
             <span id="statusText">Ready to scan</span>
-            <span id="countText">0 / 250 (0%)</span>
+            <span id="countText">0 / 300 (0%)</span>
         </div>
         <div class="progress-bar-bg">
             <div class="progress-bar-fill" id="progressBar"></div>
@@ -261,14 +261,14 @@
             <thead>
                 <tr>
                     <th>SYM</th>
-                    <th class="sortable" data-sort="priceChg">
+                    <th class="sortable" data-sort="priceChg" title="Current candle price change (%)">
                         PRC CHG % <span class="sort-icon" id="sort-priceChg">⇅</span>
                     </th>
-                    <th class="sortable" data-sort="volChg">
+                    <th class="sortable" data-sort="volChg" title="Current candle volume change vs previous candle (%)">
                         VOL CHG % <span class="sort-icon" id="sort-volChg">⇅</span>
                     </th>
-                    <th class="sortable" data-sort="smaSmaller" title="Is current 20/50 SMA distance lesser than 5 candles ago?">
-                        SMA DIST &lt; 5C <span class="sort-icon" id="sort-smaSmaller">⇅</span>
+                    <th class="sortable" data-sort="lenGt5" title="Is current candle length greater than previous 5 candles?">
+                        LEN &gt; 5C <span class="sort-icon" id="sort-lenGt5">⇅</span>
                     </th>
                 </tr>
             </thead>
@@ -284,7 +284,7 @@
 <script>
     const BASE_URL = 'https://fapi.binance.com';
     const BATCH_SIZE = 10;
-    const TOP_N = 250;
+    const TOP_N = 300;
 
     // State
     let matchedResults = [];
@@ -314,8 +314,8 @@
 
     const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
-    // Fetch Top 250 Active USDT Perpetuals by 24h Quote Volume
-    async function getTop250Symbols() {
+    // Fetch Top 300 Active USDT Perpetuals by 24h Quote Volume
+    async function getTop300Symbols() {
         const [infoRes, tickerRes] = await Promise.all([
             fetch(`${BASE_URL}/fapi/v1/exchangeInfo`),
             fetch(`${BASE_URL}/fapi/v1/ticker/24hr`)
@@ -341,8 +341,8 @@
             .map(t => t.symbol);
     }
 
-    // Calculate SMA ending at specific array index
-    function calculateSMA(values, period, endIndex) {
+    // Calculate SMA ending at specific index
+    function calculateSMAAt(values, period, endIndex) {
         if (endIndex - period + 1 < 0) return null;
         let sum = 0;
         for (let i = endIndex - period + 1; i <= endIndex; i++) {
@@ -351,42 +351,15 @@
         return sum / period;
     }
 
-    // Calculate Wilder's ATR(14) up to current candle
-    function calculateATR(candles, period = 14) {
-        if (candles.length < period + 1) return null;
-
-        const trueRanges = [];
-        for (let i = 1; i < candles.length; i++) {
-            const high = candles[i].high;
-            const low = candles[i].low;
-            const prevClose = candles[i - 1].close;
-
-            const tr = Math.max(
-                high - low,
-                Math.abs(high - prevClose),
-                Math.abs(low - prevClose)
-            );
-            trueRanges.push(tr);
-        }
-
-        let atr = trueRanges.slice(0, period).reduce((a, b) => a + b, 0) / period;
-
-        for (let i = period; i < trueRanges.length; i++) {
-            atr = ((atr * (period - 1)) + trueRanges[i]) / period;
-        }
-
-        return atr;
-    }
-
-    // Evaluate a single symbol against the 4 sequential conditions
+    // Evaluate a single symbol against sequential conditions
     async function evaluateSymbol(symbol, interval) {
         try {
-            // Fetch 70 candles to compute SMA(50) both now and 5 candles ago, plus Wilder's ATR(14)
-            const res = await fetch(`${BASE_URL}/fapi/v1/klines?symbol=${symbol}&interval=${interval}&limit=70`);
+            // Fetch 45 candles so each of the previous 15 candles has a full 20-period SMA window
+            const res = await fetch(`${BASE_URL}/fapi/v1/klines?symbol=${symbol}&interval=${interval}&limit=45`);
             if (!res.ok) return null;
 
             const rawKlines = await res.json();
-            if (!Array.isArray(rawKlines) || rawKlines.length < 56) return null;
+            if (!Array.isArray(rawKlines) || rawKlines.length < 36) return null;
 
             const candles = rawKlines.map(k => ({
                 open: parseFloat(k[1]),
@@ -396,52 +369,58 @@
                 volume: parseFloat(k[5])
             }));
 
-            const currIdx = candles.length - 1;
-            const prevIdx = candles.length - 2;
-            const fiveAgoIdx = candles.length - 6;
+            const len = candles.length;
+            const currIdx = len - 1;
+            const prevIdx = len - 2;
 
             const curr = candles[currIdx];
             const prev = candles[prevIdx];
+            const prev15StartIdx = len - 16; // 15 candles: [len - 16 ... len - 2]
 
             if (curr.open === 0 || prev.volume === 0) return null;
 
-            // --- CONDITION 1: Abs current candle close chg % >= 0.7% ---
-            const priceChgPct = ((curr.close - curr.open) / curr.open) * 100;
-            if (Math.abs(priceChgPct) < 0.3) return null;
+            // --- CONDITION 1: Current volume > at least 13 out of previous 15 candles' volumes ---
+            let volGreaterCount = 0;
+            for (let i = prev15StartIdx; i < currIdx; i++) {
+                if (curr.volume > candles[i].volume) {
+                    volGreaterCount++;
+                }
+            }
+            if (volGreaterCount < 13) return null;
 
-            // --- CONDITION 2: Current volume > previous volume * 1.5 ---
-            if (curr.volume <= prev.volume * 1.5) return null;
+            // --- CONDITION 2: Current candle color vs close relative to 20 SMA across previous 15 candles ---
+            const isGreen = curr.close > curr.open;
+            const isRed = curr.close < curr.open;
+            if (!isGreen && !isRed) return null; // Ignore exact doji
 
-            // --- CONDITION 3: Current candle length > ATR(14) ---
-            const atr14 = calculateATR(candles, 14);
-            const candleLength = curr.high - curr.low;
-            if (atr14 === null || candleLength <= atr14) return null;
-
-            // --- CONDITION 4: Current candle length > distance between 20 SMA and 50 SMA ---
             const closes = candles.map(c => c.close);
-            const currSma20 = calculateSMA(closes, 20, currIdx);
-            const currSma50 = calculateSMA(closes, 50, currIdx);
-            if (currSma20 === null || currSma50 === null) return null;
+            let smaMatchCount = 0;
 
-            const currSmaDist = Math.abs(currSma20 - currSma50);
-            if (candleLength <= currSmaDist) return null;
+            for (let i = prev15StartIdx; i < currIdx; i++) {
+                const sma20 = calculateSMAAt(closes, 20, i);
+                if (sma20 === null) return null;
+
+                if (isGreen && candles[i].close < sma20) {
+                    smaMatchCount++;
+                } else if (isRed && candles[i].close > sma20) {
+                    smaMatchCount++;
+                }
+            }
+            if (smaMatchCount < 8) return null;
 
             // --- DASHBOARD METRICS ---
+            const priceChgPct = ((curr.close - curr.open) / curr.open) * 100;
             const volChgPct = ((curr.volume - prev.volume) / prev.volume) * 100;
 
-            // Distance 5 candles ago
-            const pastSma20 = calculateSMA(closes, 20, fiveAgoIdx);
-            const pastSma50 = calculateSMA(closes, 50, fiveAgoIdx);
-            const pastSmaDist = Math.abs(pastSma20 - pastSma50);
-
-            // 1 = Yes (current distance is lesser than 5 candles ago), 0 = No
-            const isSmaDistSmaller = currSmaDist < pastSmaDist ? 1 : 0;
+            const currLength = curr.high - curr.low;
+            const prev5Candles = candles.slice(len - 6, len - 1);
+            const isLenGreaterThanPrev5 = prev5Candles.every(c => currLength > (c.high - c.low)) ? 1 : 0;
 
             return {
                 symbol,
                 priceChg: priceChgPct,
                 volChg: volChgPct,
-                smaSmaller: isSmaDistSmaller
+                lenGt5: isLenGreaterThanPrev5
             };
         } catch (err) {
             console.warn(`Error scanning ${symbol}:`, err);
@@ -460,11 +439,11 @@
         updateSortIcons();
 
         const interval = timeframeSelect.value;
-        resultsBody.innerHTML = `<tr><td colspan="4" class="empty-state">Fetching top 250 active USDT perpetual symbols...</td></tr>`;
+        resultsBody.innerHTML = `<tr><td colspan="4" class="empty-state">Fetching top 300 active USDT perpetual symbols...</td></tr>`;
         updateProgress(0, TOP_N, 'Fetching symbol list...');
 
         try {
-            const symbols = await getTop250Symbols();
+            const symbols = await getTop300Symbols();
             const total = symbols.length;
             resultsBody.innerHTML = `<tr><td colspan="4" class="empty-state">Scanning in progress... Matches will appear live.</td></tr>`;
 
@@ -493,15 +472,15 @@
                     renderTable();
                 }
 
-                // Pause briefly between batches to prevent IP rate-limit blocks
+                // Pause briefly between batches to protect against rate-limit spikes
                 if (scannedCount < total) {
-                    await sleep(150);
+                    await sleep(160);
                 }
             }
 
             updateProgress(total, total, `Scan complete (${interval}) • ${matchedResults.length} match(es) found`);
             if (matchedResults.length === 0) {
-                resultsBody.innerHTML = `<tr><td colspan="4" class="empty-state">No symbols matched all 4 conditions on the ${interval} timeframe.</td></tr>`;
+                resultsBody.innerHTML = `<tr><td colspan="4" class="empty-state">No symbols matched all conditions on the ${interval} timeframe.</td></tr>`;
             }
         } catch (error) {
             statusText.textContent = `Error: ${error.message}`;
@@ -527,7 +506,7 @@
             currentSort.asc = !currentSort.asc;
         } else {
             currentSort.column = column;
-            currentSort.asc = false; // Default descending (highest % or "Yes" first)
+            currentSort.asc = false;
         }
 
         matchedResults.sort((a, b) => {
@@ -554,8 +533,11 @@
         resultsBody.innerHTML = matchedResults.map(item => {
             const priceClass = item.priceChg >= 0 ? 'pos' : 'neg';
             const priceSign = item.priceChg >= 0 ? '+' : '';
+
+            const volClass = item.volChg >= 0 ? 'pos' : 'neg';
             const volSign = item.volChg >= 0 ? '+' : '';
-            const smaBadge = item.smaSmaller === 1
+
+            const lenBadge = item.lenGt5 === 1
                 ? `<span class="badge badge-yes">Yes</span>`
                 : `<span class="badge badge-no">No</span>`;
 
@@ -567,8 +549,8 @@
                         </a>
                     </td>
                     <td class="${priceClass}">${priceSign}${item.priceChg.toFixed(2)}%</td>
-                    <td class="pos">${volSign}${item.volChg.toFixed(2)}%</td>
-                    <td>${smaBadge}</td>
+                    <td class="${volClass}">${volSign}${item.volChg.toFixed(2)}%</td>
+                    <td>${lenBadge}</td>
                 </tr>
             `;
         }).join('');
