@@ -35,7 +35,7 @@
 
         .container {
             width: 100%;
-            max-width: 980px;
+            max-width: 1080px;
         }
 
         /* Header & Controls */
@@ -233,7 +233,7 @@
     <div class="header">
         <div class="title-group">
             <h1>hserus</h1>
-            <p>hserus &bull; Batch Size: 10</p>
+            <p>hserus ofi</p>
         </div>
         <div class="controls">
             <select id="timeframeSelect" aria-label="Timeframe">
@@ -270,11 +270,14 @@
                     <th class="sortable" data-sort="lenGt5" title="Is current candle length greater than previous 5 candles?">
                         LEN &gt; 5C <span class="sort-icon" id="sort-lenGt5">⇅</span>
                     </th>
+                    <th class="sortable" data-sort="openVsSma" title="Green: open < 20 SMA | Red: open > 20 SMA">
+                        OPN VS SMA <span class="sort-icon" id="sort-openVsSma">⇅</span>
+                    </th>
                 </tr>
             </thead>
             <tbody id="resultsBody">
                 <tr>
-                    <td colspan="4" class="empty-state">Select a timeframe and click "Start Scan" to begin.</td>
+                    <td colspan="5" class="empty-state">Select a timeframe and click "Start Scan" to begin.</td>
                 </tr>
             </tbody>
         </table>
@@ -355,7 +358,7 @@
     async function evaluateSymbol(symbol, interval) {
         try {
             // Fetch 45 candles so each of the previous 15 candles has a full 20-period SMA window
-            const res = await fetch(`${BASE_URL}/fapi/v1/klines?symbol=${symbol}&interval=${interval}&limit=72`);
+            const res = await fetch(`${BASE_URL}/fapi/v1/klines?symbol=${symbol}&interval=${interval}&limit=80`);
             if (!res.ok) return null;
 
             const rawKlines = await res.json();
@@ -416,11 +419,19 @@
             const prev5Candles = candles.slice(len - 6, len - 1);
             const isLenGreaterThanPrev5 = prev5Candles.every(c => currLength > (c.high - c.low)) ? 1 : 0;
 
+            // New metric: Green -> open < 20 SMA | Red -> open > 20 SMA
+            const currSma20 = calculateSMAAt(closes, 20, currIdx);
+            const isOpenVsSmaValid = (
+                (isGreen && curr.open < currSma20) ||
+                (isRed && curr.open > currSma20)
+            ) ? 1 : 0;
+
             return {
                 symbol,
                 priceChg: priceChgPct,
                 volChg: volChgPct,
-                lenGt5: isLenGreaterThanPrev5
+                lenGt5: isLenGreaterThanPrev5,
+                openVsSma: isOpenVsSmaValid
             };
         } catch (err) {
             console.warn(`Error scanning ${symbol}:`, err);
@@ -439,13 +450,13 @@
         updateSortIcons();
 
         const interval = timeframeSelect.value;
-        resultsBody.innerHTML = `<tr><td colspan="4" class="empty-state">Fetching top 300 active USDT perpetual symbols...</td></tr>`;
+        resultsBody.innerHTML = `<tr><td colspan="5" class="empty-state">Fetching top 300 active USDT perpetual symbols...</td></tr>`;
         updateProgress(0, TOP_N, 'Fetching symbol list...');
 
         try {
             const symbols = await getTop300Symbols();
             const total = symbols.length;
-            resultsBody.innerHTML = `<tr><td colspan="4" class="empty-state">Scanning in progress... Matches will appear live.</td></tr>`;
+            resultsBody.innerHTML = `<tr><td colspan="5" class="empty-state">Scanning in progress... Matches will appear live.</td></tr>`;
 
             // Process in batches of 10
             for (let i = 0; i < total; i += BATCH_SIZE) {
@@ -480,11 +491,11 @@
 
             updateProgress(total, total, `Scan complete (${interval}) • ${matchedResults.length} match(es) found`);
             if (matchedResults.length === 0) {
-                resultsBody.innerHTML = `<tr><td colspan="4" class="empty-state">No symbols matched all conditions on the ${interval} timeframe.</td></tr>`;
+                resultsBody.innerHTML = `<tr><td colspan="5" class="empty-state">No symbols matched all conditions on the ${interval} timeframe.</td></tr>`;
             }
         } catch (error) {
             statusText.textContent = `Error: ${error.message}`;
-            resultsBody.innerHTML = `<tr><td colspan="4" class="empty-state">Failed to connect to Binance API. Check network or CORS settings.</td></tr>`;
+            resultsBody.innerHTML = `<tr><td colspan="5" class="empty-state">Failed to connect to Binance API. Check network or CORS settings.</td></tr>`;
         } finally {
             isScanning = false;
             scanBtn.disabled = false;
@@ -541,6 +552,10 @@
                 ? `<span class="badge badge-yes">Yes</span>`
                 : `<span class="badge badge-no">No</span>`;
 
+            const opnSmaBadge = item.openVsSma === 1
+                ? `<span class="badge badge-yes">Yes</span>`
+                : `<span class="badge badge-no">No</span>`;
+
             return `
                 <tr>
                     <td>
@@ -551,6 +566,7 @@
                     <td class="${priceClass}">${priceSign}${item.priceChg.toFixed(2)}%</td>
                     <td class="${volClass}">${volSign}${item.volChg.toFixed(2)}%</td>
                     <td>${lenBadge}</td>
+                    <td>${opnSmaBadge}</td>
                 </tr>
             `;
         }).join('');
